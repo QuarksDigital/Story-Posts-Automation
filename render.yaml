@@ -1,0 +1,17 @@
+# One-click public demo on Render's free plan (Dashboard -> New -> Blueprint).
+# DEMO_MODE forces offline mock AI and dry-run publishing, so the public page
+# can't spend money or post to Instagram. Free instances sleep after ~15 min
+# idle (first visit then takes ~1 min) and start fresh with today's content.
+services:
+  - type: web
+    name: ig-automation-demo
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DEMO_MODE
+        value: "true"
+      - key: SCHEDULER
+        value: internal
+      - key: TELEGRAM_POLLING
+        value: "false"

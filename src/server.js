@@ -9,9 +9,42 @@ import * as db from "./db.js";
 import * as jobs from "./jobs.js";
 import { assembleCaption } from "./content.js";
 import { startPolling } from "./telegram.js";
+import { addDays } from "./time.js";
+
+// Plan, and optionally render straight away (the review page does this so the
+// new images show up at once instead of on the next scheduler tick).
+async function planJob(slug, q) {
+  const r = await jobs.planDay(slug, { date: q.date, force: q.force === true || q.force === "true" });
+  if (r.planned && (q.render === true || q.render === "true")) {
+    await jobs.generateItem(slug, "post", { date: q.date });
+    await jobs.generateItem(slug, "story", { date: q.date });
+  }
+  return r;
+}
+
+// Demo only: plan + render the next day that has no content yet.
+async function planNextDay(slug) {
+  const biz = jobs.ctx(slug);
+  const latest = db.listItems({ businessId: biz.id, limit: 1 })[0]?.date;
+  const date = latest && latest >= biz.today ? addDays(latest, 1) : biz.today;
+  if (date > addDays(biz.today, 30)) return "The demo plans up to 30 days ahead. Edit, regenerate or publish the days already planned.";
+  const r = await planJob(slug, { date, render: true });
+  return r.planned ? `Planned and rendered ${date}: ${r.topic}` : `Nothing planned for ${date}: ${r.skipped}`;
+}
+
+// Turns a job result into a one-line message for the review page.
+function summarize(out) {
+  const lines = Object.entries(out).map(([slug, r]) => {
+    if (typeof r === "string") return r;
+    if (r?.topic) return `${slug}: planned new content - ${r.topic}${r.source && r.source !== "ai" ? ` (${r.source})` : ""}`;
+    if (r?.skipped) return `${slug}: nothing changed - ${r.skipped}`;
+    return null;
+  });
+  return lines.filter(Boolean).join("\n") || "Done";
+}
 
 const JOBS = {
-  plan: (b, q) => jobs.planDay(b, { date: q.date, force: q.force === true || q.force === "true" }),
+  plan: planJob,
   "generate-post": (b, q) => jobs.generateItem(b, "post", { date: q.date }),
   "generate-story": (b, q) => jobs.generateItem(b, "story", { date: q.date }),
   publish: (b) => jobs.publishDue(b),
@@ -34,6 +67,7 @@ const ITEM_ACTIONS = {
 };
 
 function authorized(req) {
+  if (settings.demo) return true;
   if (!settings.adminToken) return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
   const h = req.headers.authorization || "";
   let given = "";
@@ -42,6 +76,19 @@ function authorized(req) {
   const a = Buffer.from(given);
   const b = Buffer.from(settings.adminToken);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Demo mode is public: cap state-changing requests per visitor.
+const hits = new Map();
+function rateLimited(req) {
+  if (!settings.demo || req.method !== "POST") return false;
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+  const t = Date.now();
+  const recent = (hits.get(ip) || []).filter((x) => t - x < 60_000);
+  recent.push(t);
+  hits.set(ip, recent);
+  if (hits.size > 5000) hits.clear();
+  return recent.length > 20;
 }
 
 async function readBody(req) {
@@ -80,6 +127,10 @@ export function createServer() {
       }
 
       const isForm = (req.headers["content-type"] || "").includes("application/x-www-form-urlencoded");
+      if (rateLimited(req)) {
+        if (isForm) return res.writeHead(303, { location: `/?msg=${encodeURIComponent("Slow down a little - demo limit is 20 actions a minute.")}` }), res.end();
+        return send(res, 429, { ok: false, error: "rate limited" });
+      }
       const body = req.method === "POST" ? await readBody(req) : {};
       const done = (result) => (isForm ? (res.writeHead(303, { location: `/?msg=${encodeURIComponent(typeof result === "string" ? result : "Done")}` }), res.end()) : send(res, 200, { ok: true, result }));
 
@@ -98,7 +149,13 @@ export function createServer() {
         const slugs = q.business ? [q.business] : listBusinesses();
         const out = {};
         for (const s of slugs) out[s] = await jobs.exclusive(() => JOBS[job](s, q));
-        return done(out);
+        return isForm ? done(summarize(out)) : done(out);
+      }
+
+      if (settings.demo && req.method === "POST" && url.pathname === "/api/demo/next-day") {
+        const slug = body.business || url.searchParams.get("business") || listBusinesses()[0];
+        if (!listBusinesses().includes(slug)) return send(res, 404, { error: "unknown business" });
+        return done(await jobs.exclusive(() => planNextDay(slug)));
       }
 
       // POST /api/items/:id/:action
@@ -175,7 +232,8 @@ function reviewPage(msg) {
     <span class="small">today ${esc(b.today)} · generate ${esc(b.schedule.generate_at)} · post ${esc(b.schedule.post_at)} · story ${esc(b.schedule.story_at)} · approval ${b.approval_mode ? "ON" : "off"} ${b.paused ? "· <b>PAUSED</b>" : ""}</span>
     <form method="post" class="inline">
       ${btn(`/api/jobs/plan?business=${b.slug}`, "Plan today")}
-      ${btn(`/api/jobs/plan?business=${b.slug}&force=true`, "Replace today (1 AI call)")}
+      ${btn(`/api/jobs/plan?business=${b.slug}&force=true&render=true`, "Replace today (1 AI call)")}
+      ${settings.demo ? btn(`/api/demo/next-day?business=${b.slug}`, "Plan next day", "primary") : ""}
       ${btn(`/api/businesses/${b.slug}/skip`, "Skip today")}
       ${b.paused ? btn(`/api/businesses/${b.slug}/resume`, "Resume", "primary") : btn(`/api/businesses/${b.slug}/pause`, "Pause automation", "danger")}
     </form>
@@ -193,6 +251,7 @@ function reviewPage(msg) {
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;padding:16px}
 h1{font-size:20px;margin:0 0 4px}h2{margin:0 12px 0 0;font-size:18px}a{color:var(--accent)}
 .top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+.demo{padding:12px 14px;border:1px solid var(--warn);border-radius:8px;margin-bottom:16px;white-space:pre-line;line-height:1.6}
 .msg{padding:10px 14px;border:1px solid var(--accent);border-radius:8px;margin-bottom:16px;white-space:pre-wrap;overflow-wrap:anywhere}
 .small{color:var(--muted);font-size:12px}.warn{color:var(--warn)}.err{color:var(--danger);font-size:12px;margin:4px 0;overflow-wrap:anywhere}
 .bizhead{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:20px 0 12px}
@@ -214,6 +273,8 @@ pre.cap{white-space:pre-wrap;font-size:12px;color:var(--muted)}
 <div class="top"><div><h1>Instagram automation</h1>
 <div class="small">publish mode <b>${esc(st.publish_mode)}</b> · LLM ${esc(st.llm.provider)} ${esc(st.llm.model)} · AI cost this month ₹${esc(st.llm_cost_this_month.cost_inr)} (${esc(st.llm_cost_this_month.calls)} calls) · last run ${esc(st.heartbeat || "never")}</div></div>
 <form method="post" class="inline">${btn("/api/jobs/tick", "Run scheduler now", "primary")}</form></div>
+${settings.demo ? `<div class="demo"><b>Live demo.</b> This is the real engine that plans, renders and publishes one Instagram post and one story a day. For this public demo the AI step uses an offline model (no API cost) and publishing is simulated, so no button here posts to Instagram.
+Try it: <b>Plan next day</b> to have it write and design a new day (each weekday has its own content pillar), <b>Replace today</b> to redo today, <b>Regenerate</b> for a different design, edit a caption or the image text and <b>Save edits</b> to re-render, then <b>Approve</b> or <b>Publish now</b>. Click an image to open it full size. <a href="${esc(settings.repoUrl)}" target="_blank" rel="noopener">Source code and architecture</a> · <a href="/api/status" target="_blank">JSON API</a></div>` : ""}
 ${msg ? `<div class="msg">${esc(msg)}</div>` : ""}
 ${businesses}
 </body></html>`;
@@ -257,6 +318,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const run = () => jobs.exclusive(() => jobs.tick()).catch((e) => db.logEvent({ level: "error", kind: "system", message: e.message }));
     setTimeout(run, 3000);
     setInterval(run, settings.tickSeconds * 1000);
+  }
+  if (settings.demo) {
+    // Fresh demo hosts start empty: make sure today's post and story exist.
+    const seed = () =>
+      jobs.exclusive(async () => {
+        for (const slug of listBusinesses()) {
+          await jobs.planDay(slug);
+          await jobs.generateItem(slug, "post");
+          await jobs.generateItem(slug, "story");
+        }
+      }).catch((e) => db.logEvent({ level: "error", kind: "system", message: `demo seed: ${e.message}` }));
+    setTimeout(seed, 1000);
   }
   startPolling(telegramHandlers);
 }

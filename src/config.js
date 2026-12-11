@@ -62,7 +62,21 @@ export const settings = {
     polling: bool("TELEGRAM_POLLING", true),
     apiBase: env("TELEGRAM_API_BASE", "https://api.telegram.org"),
   },
+
+  // Public portfolio demo: no login, offline mock AI, publishing simulated.
+  demo: bool("DEMO_MODE", false),
+  repoUrl: env("REPO_URL", "https://github.com/QuarksDigital/Story-Posts-Automation"),
 };
+
+// Demo mode can never spend money or touch real accounts, whatever else is set.
+if (settings.demo) {
+  settings.llm.provider = "mock";
+  settings.llm.apiKey = "";
+  settings.instagram.mode = "dry-run";
+  settings.instagram.accessToken = "";
+  settings.telegram.token = "";
+  settings.telegram.polling = false;
+}
 
 export function businessDir(slug) {
   return path.join(settings.configDir, "businesses", slug);
