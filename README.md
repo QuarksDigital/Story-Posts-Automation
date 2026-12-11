@@ -18,13 +18,13 @@ daily  cleanup   ── deletes old drafts, keeps published history
 
 ## Live demo
 
-**Live demo:** _add your Render URL here once deployed_
+**Live demo: https://ig-automation-demo.onrender.com** (no login; the first load can take about a minute while the free server wakes up)
 
 The public demo runs with `DEMO_MODE=true`. It needs no login, the AI step uses the offline mock model (no API cost), and publishing is a dry run, so nothing a visitor clicks can post to Instagram or spend money. Visitors can plan new days, regenerate, edit captions and image text (re-rendered on the spot), approve and "publish".
 
 Deploy your own copy free: [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/QuarksDigital/Story-Posts-Automation) (uses `render.yaml`). The free plan sleeps after about 15 minutes idle, so the first visit takes about a minute, and every restart begins with a fresh day of content.
 
-Run the demo locally: `DEMO_MODE=true npm start`, then open http://localhost:8080.
+Run the demo locally (Node.js 22.13+): `npm install`, then `DEMO_MODE=true npm start` (Windows PowerShell: `$env:DEMO_MODE="true"; npm start`), then open http://localhost:8080.
 
 ## Stack and why
 
